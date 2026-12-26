@@ -1,5 +1,7 @@
 use super::{Event, WindowRect, WorkArea};
+use crate::tray::{Command, Proxy};
 use glam::Vec2;
+use std::cell::RefCell;
 use winit::{
     dpi::{PhysicalPosition, PhysicalSize},
     monitor::MonitorHandle,
@@ -91,9 +93,13 @@ const IMAGE_ICON: u32 = 1;
 const DWMWA_EXTENDED_FRAME_BOUNDS: u32 = 9;
 const DWMWA_CLOAKED: u32 = 14;
 
+type TimerProc = unsafe extern "system" fn(Hwnd, u32, usize, u32);
+
 #[link(name = "user32")]
 unsafe extern "system" {
     fn GetAsyncKeyState(key: i32) -> i16;
+    fn SetTimer(window: Hwnd, id: usize, milliseconds: u32, callback: Option<TimerProc>) -> usize;
+    fn KillTimer(window: Hwnd, id: usize) -> i32;
     fn GetSystemMetrics(index: i32) -> i32;
     fn GetCursorPos(point: *mut Point) -> i32;
     fn GetMouseMovePointsEx(
@@ -524,4 +530,36 @@ pub async fn display_adapter(
         );
     }
     Ok(adapter)
+}
+
+/// The shortest period SetTimer accepts.
+const PULSE_MS: u32 = 10;
+
+thread_local! {
+    static PULSE: RefCell<Option<(usize, Proxy)>> = const { RefCell::new(None) };
+}
+
+/// Send `Command::Pulse` from inside the tray menu's own message loop, which
+/// still dispatches timers and user events. Windows only delivers a timer once
+/// no other message is waiting, so slow drawing cannot hold up the menu.
+pub fn start_pulse(proxy: &Proxy) {
+    stop_pulse();
+    let id = unsafe { SetTimer(std::ptr::null_mut(), 0, PULSE_MS, Some(pulse)) };
+    if id != 0 {
+        PULSE.set(Some((id, proxy.clone())));
+    }
+}
+
+pub fn stop_pulse() {
+    if let Some((id, _)) = PULSE.take() {
+        unsafe { KillTimer(std::ptr::null_mut(), id) };
+    }
+}
+
+unsafe extern "system" fn pulse(_: Hwnd, _: u32, _: usize, _: u32) {
+    PULSE.with_borrow(|pulse| {
+        if let Some((_, proxy)) = pulse {
+            let _ = proxy.send_event(Command::Pulse);
+        }
+    });
 }

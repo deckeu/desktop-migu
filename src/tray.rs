@@ -18,6 +18,9 @@ pub enum Command {
     Update,
     /// Lets a background update task refresh the native menu on the UI loop.
     UpdateReady,
+    /// Keeps her moving while the open tray menu holds up the event loop.
+    #[cfg(windows)]
+    Pulse,
     /// The Shell extension has come while she is in a window.
     #[cfg(target_os = "linux")]
     ToDesktop,
@@ -214,6 +217,8 @@ mod native {
             let santa_toggle = santa.id().clone();
             let website = website.id().clone();
             let (toggle, quit) = (sound.id().clone(), quit.id().clone());
+            #[cfg(windows)]
+            let pulse = proxy.clone();
             MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
                 let command = if event.id == remove_id {
                     Command::Remove
@@ -240,7 +245,21 @@ mod native {
             })));
             // Menu commands have a separate handler. Leaving raw icon events
             // unhandled queues every mouse movement for the life of the app.
+            #[cfg(not(windows))]
             tray_icon::TrayIconEvent::set_event_handler(Some(|_| {}));
+            // This runs right before the menu opens. The menu then blocks the
+            // event loop until it closes.
+            #[cfg(windows)]
+            tray_icon::TrayIconEvent::set_event_handler(Some(move |event| {
+                use tray_icon::{MouseButtonState, TrayIconEvent};
+                if let TrayIconEvent::Click {
+                    button_state: MouseButtonState::Up,
+                    ..
+                } = event
+                {
+                    crate::desktop::start_pulse(&pulse);
+                }
+            }));
             let builder = TrayIconBuilder::new()
                 .with_menu(Box::new(menu.clone()))
                 .with_tooltip(PRODUCT);

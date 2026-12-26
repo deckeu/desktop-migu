@@ -239,7 +239,9 @@ pub use linux::{launch_count, shell, start_over, x11_adapter, x11_opaque_alpha};
 #[cfg(target_os = "macos")]
 pub use macos::join_all_spaces;
 #[cfg(windows)]
-pub use windows::{DisplayGpu, brand, display_adapter, give_way, identify};
+pub use windows::{
+    DisplayGpu, brand, display_adapter, give_way, identify, start_pulse, stop_pulse,
+};
 
 // A GDI display's adapter ID takes precedence over DXGI output enumeration.
 // The latter may contain detached outputs or omit the active one.

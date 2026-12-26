@@ -1680,6 +1680,53 @@ impl App {
         }
         self.company.changed(self.stages.len(), Instant::now());
     }
+
+    /// Give everyone due a turn, and sleep until the next one.
+    fn turn(&mut self, el: &ActiveEventLoop) {
+        if el.exiting() {
+            return;
+        }
+        let now = Instant::now();
+        if now >= self.next_calendar_check {
+            self.check_calendar(now, calendar::christmas_year());
+        }
+        if self.updates.due(now) {
+            self.updates.check(&self.proxy);
+            self.sync_tray();
+        }
+        let mut wake = self.next_calendar_check;
+        if let Some(update) = self.updates.next_check() {
+            wake = wake.min(update);
+        }
+        for (index, s) in self.stages.iter_mut().enumerate() {
+            if now >= s.next {
+                let result = if s.hidden {
+                    // An unplugged display may leave its overlay occluded.
+                    s.next = now + Duration::from_secs(1);
+                    s.update_windows(now).map(|_| ())
+                } else {
+                    s.update(now)
+                };
+                if let Err(e) = result {
+                    self.stage_failed(el, index, e);
+                    if !el.exiting() {
+                        el.set_control_flow(ControlFlow::Poll);
+                    }
+                    return;
+                }
+            }
+            if !s.hidden || s.desktop.is_some() {
+                wake = wake.min(s.next);
+            }
+        }
+        if !self.settings.tutorial_done && self.stages.iter().any(|s| s.settings.tutorial_done) {
+            self.settings.tutorial_done = true;
+            self.save_settings();
+        }
+        self.remember_display(el, DisplayUse::Save(now));
+        self.company.update(&mut self.stages, now);
+        el.set_control_flow(ControlFlow::WaitUntil(wake));
+    }
 }
 impl ApplicationHandler<Command> for App {
     fn user_event(&mut self, el: &ActiveEventLoop, command: Command) {
@@ -1748,6 +1795,8 @@ impl ApplicationHandler<Command> for App {
                 self.error = Some(desktop::Lost.into());
                 return el.exit();
             }
+            #[cfg(windows)]
+            Command::Pulse => return self.turn(el),
             Command::Quit => return el.exit(),
         }
         // Native checkboxes can uncheck themselves when clicked again.
@@ -1835,49 +1884,10 @@ impl ApplicationHandler<Command> for App {
         self.stages.clear();
     }
     fn about_to_wait(&mut self, el: &ActiveEventLoop) {
-        if el.exiting() {
-            return;
-        }
-        let now = Instant::now();
-        if now >= self.next_calendar_check {
-            self.check_calendar(now, calendar::christmas_year());
-        }
-        if self.updates.due(now) {
-            self.updates.check(&self.proxy);
-            self.sync_tray();
-        }
-        let mut wake = self.next_calendar_check;
-        if let Some(update) = self.updates.next_check() {
-            wake = wake.min(update);
-        }
-        for (index, s) in self.stages.iter_mut().enumerate() {
-            if now >= s.next {
-                let result = if s.hidden {
-                    // An unplugged display may leave its overlay occluded.
-                    s.next = now + Duration::from_secs(1);
-                    s.update_windows(now).map(|_| ())
-                } else {
-                    s.update(now)
-                };
-                if let Err(e) = result {
-                    self.stage_failed(el, index, e);
-                    if !el.exiting() {
-                        el.set_control_flow(ControlFlow::Poll);
-                    }
-                    return;
-                }
-            }
-            if !s.hidden || s.desktop.is_some() {
-                wake = wake.min(s.next);
-            }
-        }
-        if !self.settings.tutorial_done && self.stages.iter().any(|s| s.settings.tutorial_done) {
-            self.settings.tutorial_done = true;
-            self.save_settings();
-        }
-        self.remember_display(el, DisplayUse::Save(now));
-        self.company.update(&mut self.stages, now);
-        el.set_control_flow(ControlFlow::WaitUntil(wake));
+        // The loop only gets back here once the tray menu has closed.
+        #[cfg(windows)]
+        desktop::stop_pulse();
+        self.turn(el);
     }
 }
 fn main() -> Result<()> {
