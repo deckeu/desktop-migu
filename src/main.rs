@@ -1133,7 +1133,10 @@ impl Stage {
         }
         self.next = (now + Duration::from_secs_f32(interval)).min(self.next_draw);
         if draw || self.leaving.is_some() {
-            if self.pane.is_layer() {
+            // Windows hands out one WM_PAINT at a time and always favors the
+            // same window. When frames run late, the next request for her
+            // arrives before anyone else's paint, so the others would freeze.
+            if cfg!(windows) || self.pane.is_layer() {
                 self.draw()?;
             } else {
                 self.pane.request_redraw();
