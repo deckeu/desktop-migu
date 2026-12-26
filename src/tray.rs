@@ -1,6 +1,7 @@
 //! The menu bar or notification area. It is the one control that stays
 //! within reach once she has no window and no Dock or taskbar icon.
 use crate::{
+    gpu::{self, Choice, Gpu},
     settings::{SIZES, Settings},
     strings::{Language, PRODUCT},
     update::{self, Status},
@@ -14,6 +15,7 @@ pub enum Command {
     ToggleSanta,
     SetSize(u16),
     SetFps(u16),
+    SetGpu(Option<Gpu>),
     ToggleStartup,
     Update,
     /// Lets a background update task refresh the native menu on the UI loop.
@@ -156,6 +158,8 @@ mod native {
         santa: CheckMenuItem,
         rates: Vec<(u16, CheckMenuItem)>,
         sizes: Vec<(u16, CheckMenuItem)>,
+        choices: Vec<Choice>,
+        cards: Vec<CheckMenuItem>,
         startup: CheckMenuItem,
     }
 
@@ -164,6 +168,7 @@ mod native {
             language: Language,
             settings: Settings,
             start_on_login: bool,
+            choices: Vec<Choice>,
             proxy: Proxy,
         ) -> Result<Self> {
             let text = language.strings();
@@ -191,6 +196,23 @@ mod native {
                 .map(|(fps, item)| (item.id().clone(), *fps))
                 .collect();
             preferences.append_items(&[&size, &rate, &sound, &startup])?;
+            let current = gpu::current(&choices, settings.gpu);
+            let cards: Vec<_> = choices
+                .iter()
+                .map(|(id, label)| CheckMenuItem::new(label, true, *id == current, None))
+                .collect();
+            if !cards.is_empty() {
+                let menu = Submenu::new(gpu::LABEL, true);
+                for card in &cards {
+                    menu.append(card)?;
+                }
+                preferences.insert(&menu, 2)?;
+            }
+            let card_ids: Vec<_> = cards
+                .iter()
+                .zip(&choices)
+                .map(|(item, (id, _))| (item.id().clone(), *id))
+                .collect();
             let remove = MenuItem::new(text.remove, true, None);
             let version = MenuItem::new(format!("{PRODUCT} v{}", update::VERSION), false, None);
             let (update_text, update_enabled) = update_item(language, Status::Checking);
@@ -234,6 +256,8 @@ mod native {
                     Command::SetSize(*percent)
                 } else if let Some((_, fps)) = rate_ids.iter().find(|(id, _)| id == &event.id) {
                     Command::SetFps(*fps)
+                } else if let Some((_, gpu)) = card_ids.iter().find(|(id, _)| id == &event.id) {
+                    Command::SetGpu(*gpu)
                 } else if event.id == website {
                     return open_url(WEBSITE);
                 } else if event.id == quit {
@@ -283,6 +307,8 @@ mod native {
                 santa,
                 rates,
                 sizes,
+                choices,
+                cards,
                 startup,
             })
         }
@@ -316,7 +342,9 @@ mod native {
             let visible = items.iter().any(|item| item.id() == self.santa.id());
             if santa.is_some() != visible {
                 let result = if santa.is_some() {
-                    self.preferences.insert(&self.santa, 2)
+                    // Below the submenus.
+                    let row = if self.cards.is_empty() { 2 } else { 3 };
+                    self.preferences.insert(&self.santa, row)
                 } else {
                     self.preferences.remove(&self.santa)
                 };
@@ -330,6 +358,10 @@ mod native {
             self.startup.set_checked(start_on_login);
             for (fps, item) in &self.rates {
                 item.set_checked(*fps == settings.fps);
+            }
+            let current = gpu::current(&self.choices, settings.gpu);
+            for (item, (id, _)) in self.cards.iter().zip(&self.choices) {
+                item.set_checked(*id == current);
             }
             for (percent, item) in &self.sizes {
                 item.set_checked(*percent == settings.size_percent);
@@ -358,6 +390,7 @@ mod native {
         multiple: bool,
         status: Status,
         santa: Option<bool>,
+        choices: Vec<Choice>,
         icon: Vec<Icon>,
         proxy: Mutex<Proxy>,
     }
@@ -438,9 +471,37 @@ mod native {
                 }
                 .into(),
             ];
-            if let Some(enabled) = self.santa {
+            if !self.choices.is_empty() {
+                let current = gpu::current(&self.choices, self.settings.gpu);
+                let cards = self
+                    .choices
+                    .iter()
+                    .map(|(id, label)| {
+                        let id = *id;
+                        CheckmarkItem {
+                            label: label.clone(),
+                            checked: id == current,
+                            activate: Box::new(move |item: &mut Self| {
+                                item.send(Command::SetGpu(id))
+                            }),
+                            ..Default::default()
+                        }
+                        .into()
+                    })
+                    .collect();
                 preferences.insert(
                     2,
+                    SubMenu {
+                        label: gpu::LABEL.into(),
+                        submenu: cards,
+                        ..Default::default()
+                    }
+                    .into(),
+                );
+            }
+            if let Some(enabled) = self.santa {
+                preferences.insert(
+                    if self.choices.is_empty() { 2 } else { 3 },
                     CheckmarkItem {
                         label: text.santa.into(),
                         checked: enabled,
@@ -504,7 +565,7 @@ mod native {
     pub enum Tray {
         Item(Handle<Item>),
         /// GNOME shows no tray icons by itself, so the extension has a menu.
-        Panel(&'static std::sync::Arc<shell::Shell>, Language),
+        Panel(&'static std::sync::Arc<shell::Shell>, Language, Vec<Choice>),
     }
 
     fn panel(
@@ -514,6 +575,7 @@ mod native {
         multiple: bool,
         status: Status,
         santa: Option<bool>,
+        choices: &[Choice],
     ) -> Vec<shell::Entry> {
         let text = language.strings();
         let item = |id: &str, label: &str, state| (id.into(), label.into(), String::new(), state);
@@ -530,6 +592,13 @@ mod native {
                 (id, label, text.size.into(), i32::from(checked))
             },
         ));
+        let current = gpu::current(choices, settings.gpu);
+        menu.extend(choices.iter().map(|(gpu, label)| {
+            let id = gpu.map_or_else(String::new, |gpu| gpu.to_string());
+            let id = format!("{}{id}", shell::GPU);
+            let state = i32::from(*gpu == current);
+            (id, label.clone(), gpu::LABEL.into(), state)
+        }));
         menu.extend([
             item("sound", text.sound, i32::from(settings.sound)),
             item("startup", text.start_on_login, i32::from(start_on_login)),
@@ -550,6 +619,7 @@ mod native {
             language: Language,
             settings: Settings,
             start_on_login: bool,
+            choices: Vec<Choice>,
             proxy: Proxy,
         ) -> Result<Self> {
             // Keep the menu available even if a separate tray extension goes
@@ -565,8 +635,9 @@ mod native {
                     false,
                     Status::Checking,
                     None,
+                    &choices,
                 ));
-                return Ok(Self::Panel(shell, language));
+                return Ok(Self::Panel(shell, language, choices));
             }
             let icon = [24, 48]
                 .into_iter()
@@ -588,6 +659,7 @@ mod native {
                 settings,
                 start_on_login,
                 santa: None,
+                choices,
                 icon,
                 multiple: false,
                 status: Status::Checking,
@@ -614,7 +686,7 @@ mod native {
                         item.santa = santa;
                     });
                 }
-                Self::Panel(shell, language) => {
+                Self::Panel(shell, language, choices) => {
                     shell.show_menu(panel(
                         *language,
                         settings,
@@ -622,6 +694,7 @@ mod native {
                         multiple,
                         status,
                         santa,
+                        choices,
                     ));
                 }
             }
@@ -642,6 +715,7 @@ mod native {
                     multiple,
                     status,
                     santa,
+                    &[],
                 )
             };
             let state = |menu: &[shell::Entry], id: &str| {
@@ -680,6 +754,7 @@ mod native {
                     false,
                     Status::Current,
                     santa,
+                    &[],
                 )
             };
             let state = |menu: &[shell::Entry], id: &str| {
@@ -697,7 +772,13 @@ mod native {
     use super::*;
     pub struct Tray;
     impl Tray {
-        pub fn new(_: Language, _: Settings, _: bool, _: Proxy) -> anyhow::Result<Self> {
+        pub fn new(
+            _: Language,
+            _: Settings,
+            _: bool,
+            _: Vec<Choice>,
+            _: Proxy,
+        ) -> anyhow::Result<Self> {
             let _ = (PRODUCT, portrait);
             anyhow::bail!("No tray on this platform")
         }

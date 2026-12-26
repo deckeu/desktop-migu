@@ -14,6 +14,7 @@ mod doodles;
 mod effects;
 mod foley;
 mod gesture;
+mod gpu;
 mod guide;
 mod instance;
 mod ledges;
@@ -42,6 +43,7 @@ mod voice;
 use anyhow::{Context, Result};
 use desktop::{Desktop, DisplayUse};
 use glam::Vec2;
+use gpu::Gpu;
 use guide::{Card, Guide};
 use lesson::Lesson;
 use pet::Pet;
@@ -191,6 +193,81 @@ fn isolated_surface_error(count: usize, error: &anyhow::Error) -> bool {
     count > 1 && matches!(error.downcast_ref(), Some(wgpu::SurfaceError::Other))
 }
 
+/// A graphics card at work. Everyone on the same card shares one of these.
+#[derive(Clone)]
+struct Graphics {
+    adapter: wgpu::Adapter,
+    d: wgpu::Device,
+    q: wgpu::Queue,
+}
+impl Graphics {
+    /// Use the chosen card if it is there and can show her. Otherwise leave
+    /// it to the system, as without a choice. `pool` has cards already open.
+    async fn pick(
+        instance: &wgpu::Instance,
+        surface: &wgpu::Surface<'_>,
+        choice: Option<Gpu>,
+        #[cfg_attr(not(windows), allow(unused))] desktop: Option<&Desktop>,
+        #[cfg_attr(not(target_os = "linux"), allow(unused))] x11_overlay: bool,
+        pool: &[Self],
+    ) -> Result<Self> {
+        let open = |adapter: wgpu::Adapter| async move {
+            let (d, q) = adapter.request_device(&Default::default()).await?;
+            Ok(Self { adapter, d, q })
+        };
+        if let Some(choice) = choice {
+            let is_choice = |adapter: &wgpu::Adapter| Gpu::of(&adapter.get_info()) == choice;
+            if let Some(shared) = pool
+                .iter()
+                .find(|g| is_choice(&g.adapter) && g.adapter.is_surface_supported(surface))
+            {
+                return Ok(shared.clone());
+            }
+            let cards = gpu::cards(instance, surface);
+            if let Some(adapter) = cards.into_iter().find(is_choice) {
+                return open(adapter).await;
+            }
+        }
+        // A second launch may target a different output. Check presentation
+        // support before sharing the first window's GPU with the new surface.
+        #[cfg(windows)]
+        let display = desktop.and_then(desktop::DisplayGpu::for_desktop);
+        #[cfg(windows)]
+        let shared = pool.iter().find(|g| {
+            display.as_ref().is_none_or(|gpu| gpu.matches(&g.adapter))
+                && g.adapter.is_surface_supported(surface)
+        });
+        #[cfg(not(windows))]
+        let shared = pool.first();
+        #[cfg(target_os = "linux")]
+        let shared = shared.filter(|g| g.adapter.is_surface_supported(surface));
+        if let Some(shared) = shared {
+            return Ok(shared.clone());
+        }
+        #[cfg(windows)]
+        let adapter = desktop::display_adapter(instance, surface, display.as_ref()).await?;
+        #[cfg(not(windows))]
+        let adapter = render::adapter(instance, Some(surface)).await?;
+        #[cfg(target_os = "linux")]
+        let adapter = if x11_overlay {
+            desktop::x11_adapter(instance, surface, adapter).context(OverlayUnavailable)?
+        } else {
+            adapter
+        };
+        open(adapter).await
+    }
+
+    fn renderer(self, rig: &Rig, format: wgpu::TextureFormat) -> Renderer {
+        let mut renderer = Renderer::new(self.d, self.q, rig, format);
+        renderer.frugal = self.adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+        #[cfg(windows)]
+        if renderer.frugal {
+            desktop::give_way();
+        }
+        renderer
+    }
+}
+
 /// A native surface and what it shows.
 struct Pane {
     // The surface must drop before the Wayland layer it was created from.
@@ -263,6 +340,12 @@ impl Pane {
             target,
             config,
         })
+    }
+    /// Take the old card's images off the window. A window can only show one
+    /// card's at a time, so this comes before opening it on another.
+    fn vacate(&mut self, instance: &wgpu::Instance) -> Result<()> {
+        self.surface = self.target.create_surface(instance)?;
+        Ok(())
     }
     fn size(&self) -> [u32; 2] {
         [self.config.width, self.config.height]
@@ -395,39 +478,20 @@ impl Stage {
             home.set_cursor_hittest(false)?;
         }
         let surface = home.create_surface(&instance)?;
-        // A second launch may target a different output. Check presentation
-        // support before sharing the first window's GPU with the new surface.
-        #[cfg(windows)]
-        let display = desktop.as_ref().and_then(desktop::DisplayGpu::for_desktop);
-        #[cfg(windows)]
-        let shared = others.iter().find(|s| {
-            display.as_ref().is_none_or(|gpu| gpu.matches(&s.adapter))
-                && s.adapter.is_surface_supported(&surface)
-        });
-        #[cfg(not(windows))]
-        let shared = others.first();
-        #[cfg(target_os = "linux")]
-        let shared = shared.filter(|stage| stage.adapter.is_surface_supported(&surface));
-        let (adapter, device, queue) = if let Some(first) = shared {
-            (
-                first.adapter.clone(),
-                first.renderer.d.clone(),
-                first.renderer.q.clone(),
-            )
-        } else {
-            #[cfg(windows)]
-            let adapter = desktop::display_adapter(&instance, &surface, display.as_ref()).await?;
-            #[cfg(not(windows))]
-            let adapter = render::adapter(&instance, Some(&surface)).await?;
-            #[cfg(target_os = "linux")]
-            let adapter = if transparent && !home.is_layer() {
-                desktop::x11_adapter(&instance, &surface, adapter).context(OverlayUnavailable)?
-            } else {
-                adapter
-            };
-            let (device, queue) = adapter.request_device(&Default::default()).await?;
-            (adapter, device, queue)
-        };
+        let pool: Vec<_> = others.iter().map(Self::graphics).collect();
+        let Graphics {
+            adapter,
+            d: device,
+            q: queue,
+        } = Graphics::pick(
+            &instance,
+            &surface,
+            settings.gpu,
+            desktop.as_ref(),
+            transparent && !home.is_layer(),
+            &pool,
+        )
+        .await?;
         let rig = match others.first() {
             Some(stage) => stage.rig.clone(),
             None => Rc::new(Rig::for_christmas(santa)?),
@@ -511,12 +575,12 @@ impl Stage {
             pet.brain.x = company::arrival(pet.brain.edge(), neighbors);
             pet.pose(&rig);
         }
-        let mut renderer = Renderer::new(device, queue, &rig, pane.config.format);
-        renderer.frugal = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
-        #[cfg(windows)]
-        if renderer.frugal {
-            desktop::give_way();
-        }
+        let graphics = Graphics {
+            adapter: adapter.clone(),
+            d: device,
+            q: queue,
+        };
+        let renderer = graphics.renderer(&rig, pane.config.format);
         let tutorial = language.zip(card).map(|(language, card)| {
             let guide = Guide::new(&renderer.d, pane.config.format, language);
             Tutorial::new(Lesson::new(&mut pet), guide, card)
@@ -553,6 +617,102 @@ impl Stage {
             #[cfg(target_os = "linux")]
             failed_output: None,
         })
+    }
+    fn graphics(&self) -> Graphics {
+        Graphics {
+            adapter: self.adapter.clone(),
+            d: self.renderer.d.clone(),
+            q: self.renderer.q.clone(),
+        }
+    }
+    /// Whether nothing else holds on to this card for a moment.
+    fn can_change_gpu(&self) -> bool {
+        #[cfg(target_os = "linux")]
+        if self.grab.is_some() {
+            return false;
+        }
+        self.leaving.is_none()
+    }
+    /// Move her windows to another card without disturbing her. After an
+    /// error she stays on the old one.
+    fn change_gpu(&mut self, choice: Option<Gpu>, pool: &mut Vec<Graphics>) -> Result<()> {
+        // The desktop belongs to the second pane while the tutorial is open.
+        let desktop = self.desktop.as_ref();
+        let desktop = desktop.or(self.waiting.as_ref().map(|(_, desktop)| desktop));
+        let home = self.waiting.as_ref().map_or(&self.pane, |(home, _)| home);
+        let next = pollster::block_on(Graphics::pick(
+            &self.instance,
+            &home.target.create_surface(&self.instance)?,
+            choice,
+            desktop,
+            desktop.is_some() && !home.is_layer(),
+            pool,
+        ))?;
+        if next.adapter.get_info() == self.adapter.get_info() {
+            pool.push(self.graphics());
+            return Ok(());
+        }
+        let _ = self.renderer.d.poll(wgpu::PollType::wait_indefinitely());
+        let opened = self.open_on(&next);
+        let (pane, home) = match opened {
+            Ok(panes) => panes,
+            Err(error) => {
+                let home = self.waiting.as_ref().map(|(home, _)| home);
+                for pane in std::iter::once(&self.pane).chain(home) {
+                    Pane::configure(&pane.surface, &self.renderer.d, &pane.config)
+                        .context("Could not return to the previous GPU")?;
+                }
+                self.pane.request_redraw();
+                return Err(error);
+            }
+        };
+        let format = pane.config.format;
+        self.pane = pane;
+        if let Some(((old, _), home)) = self.waiting.as_mut().zip(home) {
+            *old = home;
+        }
+        if let Some(tutorial) = &mut self.tutorial {
+            tutorial.guide = Guide::new(&next.d, format, tutorial.guide.language());
+        }
+        self.adapter = next.adapter.clone();
+        self.renderer = next.clone().renderer(&self.rig, format);
+        self.trace_gpu();
+        pool.push(next);
+        self.next = self.next.min(Instant::now());
+        self.next_draw = self.next;
+        self.pane.request_redraw();
+        Ok(())
+    }
+    fn open_on(&mut self, next: &Graphics) -> Result<(Pane, Option<Pane>)> {
+        let open = |pane: &Pane, transparent| {
+            let surface = pane.target.create_surface(&self.instance)?;
+            Pane::new(
+                pane.target.clone(),
+                surface,
+                &next.adapter,
+                &next.d,
+                transparent,
+            )
+        };
+        self.pane.vacate(&self.instance)?;
+        if let Some((home, _)) = &mut self.waiting {
+            home.vacate(&self.instance)?;
+        }
+        let pane = open(&self.pane, self.desktop.is_some())?;
+        let home = self.waiting.as_ref();
+        let home = home.map(|(home, _)| open(home, true)).transpose()?;
+        anyhow::ensure!(
+            home.as_ref()
+                .is_none_or(|home| home.config.format == pane.config.format),
+            "The two windows need different formats"
+        );
+        Ok((pane, home))
+    }
+    fn trace_gpu(&self) {
+        if std::env::var_os("MIGU_TRACE").is_some() {
+            let info = self.adapter.get_info();
+            eprintln!("[migu] Now on {} ({:?})", info.name, info.backend);
+        }
     }
     fn resize(&mut self) {
         if !self.pane.resize(&self.renderer.d) {
@@ -1487,6 +1647,8 @@ struct App {
     // Shared launch preference, independent of each pet's current screen.
     display: Option<String>,
     proxy: Proxy,
+    // The card in use, until a new choice has proven itself.
+    gpu: Option<Gpu>,
     error: Option<anyhow::Error>,
 }
 impl App {
@@ -1526,6 +1688,31 @@ impl App {
             stage.pet.change_outfit(&rig);
             stage.pane.request_redraw();
         }
+    }
+
+    fn change_gpu(&mut self) {
+        if self.gpu == self.settings.gpu || !self.stages.iter().all(Stage::can_change_gpu) {
+            return;
+        }
+        let mut move_all = |gpu| {
+            let mut pool = Vec::new();
+            self.stages
+                .iter_mut()
+                .try_for_each(|stage| stage.change_gpu(gpu, &mut pool))
+        };
+        match move_all(self.settings.gpu) {
+            Ok(()) => self.gpu = self.settings.gpu,
+            Err(error) => {
+                eprintln!("Could not change the GPU: {error:#}");
+                // Some of them may have moved already.
+                if let Err(error) = move_all(self.gpu) {
+                    eprintln!("Could not return to the previous GPU: {error:#}");
+                }
+                self.settings.gpu = self.gpu;
+                self.save_settings();
+            }
+        }
+        self.sync_tray();
     }
 
     fn sync_tray(&self) {
@@ -1576,7 +1763,21 @@ impl App {
         let desktop = Desktop::new(el, pending.as_deref().or(self.display.as_deref()));
         // A stage isn't registered until initialization succeeds. Drop the
         // failed surface and its Wayland connection before creating another.
-        let result = self.add_stage(el, desktop);
+        let mut result = self.add_stage(el, desktop);
+        // A card that cannot show her must not keep her from starting.
+        if self.stages.is_empty()
+            && let Some(gpu) = self.settings.gpu
+            && let Err(error) = &result
+        {
+            eprintln!("Could not start on the chosen GPU: {error:#}");
+            self.settings.gpu = None;
+            let desktop = Desktop::new(el, pending.as_deref().or(self.display.as_deref()));
+            result = self.add_stage(el, desktop);
+            if result.is_err() {
+                self.settings.gpu = Some(gpu);
+            }
+            self.gpu = self.settings.gpu;
+        }
         #[cfg(target_os = "linux")]
         let result = with_window_fallback(result, || self.add_stage(el, None));
         result
@@ -1694,6 +1895,7 @@ impl App {
             self.updates.check(&self.proxy);
             self.sync_tray();
         }
+        self.change_gpu();
         let mut wake = self.next_calendar_check;
         if let Some(update) = self.updates.next_check() {
             wake = wake.min(update);
@@ -1768,6 +1970,12 @@ impl ApplicationHandler<Command> for App {
                     self.save_settings();
                 }
             }
+            Command::SetGpu(gpu) => {
+                if gpu != self.settings.gpu {
+                    self.settings.gpu = gpu;
+                    self.save_settings();
+                }
+            }
             Command::SetSize(percent) => {
                 if settings::SIZES.contains(&percent) && percent != self.settings.size_percent {
                     self.settings.size_percent = percent;
@@ -1818,10 +2026,17 @@ impl ApplicationHandler<Command> for App {
             }
         }
         // She can still play without a tray, such as on a bare X11 session.
+        let cards: Vec<_> = self.stages.first().map_or_else(Vec::new, |stage| {
+            gpu::cards(&stage.instance, &stage.pane.surface)
+                .iter()
+                .map(wgpu::Adapter::get_info)
+                .collect()
+        });
         match Tray::new(
             Language::system(),
             self.settings,
             self.start_on_login,
+            gpu::choices(&cards, Language::system()),
             self.proxy.clone(),
         ) {
             Ok(tray) => {
@@ -1950,6 +2165,7 @@ fn main() -> Result<()> {
             eprintln!("Could not read startup setting: {e:#}");
             false
         }),
+        gpu: settings.gpu,
         settings,
         display,
         proxy: event_loop.create_proxy(),

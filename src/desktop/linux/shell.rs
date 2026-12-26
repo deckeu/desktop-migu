@@ -14,6 +14,8 @@ const PATH: &str = "/net/mercen/migu/Shell";
 const PATIENCE: Duration = Duration::from_secs(1);
 /// Opens the id of a size in the panel menu, before its percentage.
 pub const SIZE: &str = "size:";
+/// Followed by a card's ID, or by nothing for the automatic choice.
+pub const GPU: &str = "gpu:";
 const WINDOWS: Duration = Duration::from_millis(40);
 
 /// Position in root pixels, and the X11 mask of the primary button.
@@ -257,10 +259,18 @@ impl Shell {
                         crate::tray::open_url(crate::tray::WEBSITE);
                         continue;
                     }
-                    Ok(id) => match id.strip_prefix(SIZE).and_then(|size| size.parse().ok()) {
-                        Some(size) => Command::SetSize(size),
-                        None => continue,
-                    },
+                    Ok(id) => {
+                        let size = id.strip_prefix(SIZE).and_then(|size| size.parse().ok());
+                        if let Some(size) = size {
+                            Command::SetSize(size)
+                        } else {
+                            match id.strip_prefix(GPU).map(|gpu| (gpu, gpu.parse())) {
+                                Some(("", _)) => Command::SetGpu(None),
+                                Some((_, Ok(gpu))) => Command::SetGpu(Some(gpu)),
+                                _ => continue,
+                            }
+                        }
+                    }
                     Err(_) => continue,
                 };
                 if proxy.send_event(command).is_err() {

@@ -10,7 +10,7 @@ Shake your cursor from side to side two or three times. When Migu runs over and 
 
 ## Get started
 
-This is [deckeu’s fork](https://github.com/deckeu/desktop-migu) of [Desktop Migu](https://github.com/mercen-lee/desktop-migu). It adds smooth rendering up to 120 FPS, an adjustable frame rate and a shortcut past the tutorial.
+This is [deckeu’s fork](https://github.com/deckeu/desktop-migu) of [Desktop Migu](https://github.com/mercen-lee/desktop-migu). It adds smooth rendering up to 120 FPS, an adjustable frame rate, a choice of graphics card and a shortcut past the tutorial.
 
 - **[Windows x64](https://github.com/deckeu/desktop-migu/releases/latest/download/Desktop-Migu-Windows-x64.zip)** — Unzip the archive and open `Desktop Migu.exe`.
 - **[Linux x64](https://github.com/deckeu/desktop-migu/releases/latest/download/Desktop-Migu-Linux-x64.tar.gz)** — Extract the archive and run `./migu`. Run `./install.sh` from the extracted directory to add it to your application menu.
@@ -18,6 +18,8 @@ This is [deckeu’s fork](https://github.com/deckeu/desktop-migu) of [Desktop Mi
 On first launch, follow the tutorial or click **Skip tutorial** in the upper right. **Esc** also skips it. To replay it, launch with `--tutorial`.
 
 Open the tray icon and choose **Settings → Frame rate**. Pick 20, 24, 30, 40, 60 or 120 FPS. The change applies to all active pets and persists across launches. The default is 120 FPS. Lower settings reduce rendering work while movement and voice timing stay on the same clock. Actual presentation depends on your display and GPU.
+
+On a computer with more than one graphics card, choose the one that draws her under **Settings → GPU**. The change applies to all active pets right away and persists across launches. **Automatic**, the default, picks the card that drives the screen on Windows and the one that uses the least power elsewhere. If the chosen card is missing, Automatic takes over until it is back.
 
 ### Updates
 

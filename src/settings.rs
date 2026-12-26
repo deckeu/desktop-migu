@@ -1,6 +1,6 @@
 //! The few choices that outlive a launch. A missing or damaged file simply
 //! starts the tutorial again, with the sound on.
-use crate::strings::APP_ID;
+use crate::{gpu::Gpu, strings::APP_ID};
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
@@ -15,6 +15,8 @@ pub struct Settings {
     pub tutorial_done: bool,
     pub fps: u16,
     pub size_percent: u16,
+    /// The card she is drawn on, or `None` to leave it to the system.
+    pub gpu: Option<Gpu>,
     santa_off_year: Option<i32>,
 }
 
@@ -25,6 +27,7 @@ impl Default for Settings {
             tutorial_done: false,
             fps: DEFAULT_FPS,
             size_percent: DEFAULT_SIZE,
+            gpu: None,
             santa_off_year: None,
         }
     }
@@ -95,6 +98,7 @@ impl Settings {
                 .and_then(|size| u16::try_from(size).ok())
                 .filter(|size| SIZES.contains(size))
                 .unwrap_or(DEFAULT_SIZE),
+            gpu: value["gpu"].as_str().and_then(|gpu| gpu.parse().ok()),
         };
         (settings, value["display"].as_str().map(String::from))
     }
@@ -107,6 +111,7 @@ impl Settings {
                 "tutorial_done": self.tutorial_done,
                 "fps": self.fps,
                 "size_percent": self.size_percent,
+                "gpu": self.gpu.map(|gpu| gpu.to_string()),
                 "display": display,
                 "santa_off_year": self.santa_off_year,
             })
@@ -146,13 +151,21 @@ mod tests {
             tutorial_done: true,
             fps: 30,
             size_percent: 150,
+            gpu: "10de:2c02".parse().ok(),
             santa_off_year: Some(2026),
         };
         assert_eq!(
             Settings::parse(&s.text(Some("DP-2"))),
             (s, Some("DP-2".into()))
         );
-        for text in ["", "{", "[]", r#"{"sound": 3}"#, r#"{"display": 3}"#] {
+        for text in [
+            "",
+            "{",
+            "[]",
+            r#"{"sound": 3}"#,
+            r#"{"display": 3}"#,
+            r#"{"gpu": "?"}"#,
+        ] {
             assert_eq!(Settings::parse(text), (Settings::default(), None));
         }
     }

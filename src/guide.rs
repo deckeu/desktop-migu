@@ -217,6 +217,9 @@ impl Pen {
 }
 
 impl Guide {
+    pub fn language(&self) -> Language {
+        self.language
+    }
     pub fn new(d: &Device, format: TextureFormat, language: Language) -> Self {
         let shader = d.create_shader_module(include_wgsl!("shaders/guide.wgsl"));
         let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor {
