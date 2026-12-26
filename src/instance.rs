@@ -93,11 +93,20 @@ fn acquire_in(directory: &Path) -> Result<Option<Instance>> {
     // Serialize arrivals so nobody can append between the election of a
     // new owner and the clearing of requests left by the previous owner.
     let mut requests = open(REQUESTS)?;
+    // On Windows keep the election lock on its own handle. Closing the
+    // handle releases it even on Wine, where unlocking a full-file range
+    // explicitly can return ERROR_LOCK_VIOLATION.
+    #[cfg(windows)]
+    let gate = open("instance-arrivals.lock")?;
+    #[cfg(windows)]
+    gate.lock()?;
+    #[cfg(not(windows))]
     requests.lock()?;
     let owner = open(OWNER)?;
     match owner.try_lock() {
         Ok(()) => {
             requests.set_len(0)?;
+            #[cfg(not(windows))]
             requests.unlock()?;
             Ok(Some(Instance {
                 _owner: Some(owner),
