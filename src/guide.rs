@@ -41,6 +41,15 @@ impl Card {
         Self { size, dpi }
     }
 
+    fn skip_center(&self) -> Vec2 {
+        Vec2::new(self.size[0] as f32 - 80. * self.dpi, 28. * self.dpi)
+    }
+
+    pub fn skip_hit(&self, pos: Vec2) -> bool {
+        let delta = (pos - self.skip_center()).abs() / self.dpi;
+        delta.x <= 64. && delta.y <= 17.
+    }
+
     /// Her desktop size, with the bottom of the window as the floor.
     pub fn view(&self, desktop: &View) -> View {
         let [w, h] = self.size;
@@ -80,6 +89,7 @@ struct Caption {
 
 struct Sheet {
     dpi: f32,
+    skip: Caption,
     titles: [Caption; 5],
     bodies: [Caption; 5],
     group: BindGroup,
@@ -94,7 +104,7 @@ pub struct Guide {
     sheet: Option<Sheet>,
 }
 
-const CAPACITY: usize = 24;
+const CAPACITY: usize = 26;
 // Afterimages of the demonstrating cursor, and the pixels between them.
 const ECHOES: usize = 8;
 const SPACING: f32 = 10.;
@@ -308,6 +318,12 @@ impl Guide {
             lines.push(text::line(self.language, Weight::Bold, 32. * dpi, title));
             lines.push(text::line(self.language, Weight::Medium, 16. * dpi, body));
         }
+        lines.push(text::line(
+            Language::English,
+            Weight::Bold,
+            14. * dpi,
+            "Skip tutorial",
+        ));
         let width = lines.iter().map(|l| l.width).max().unwrap();
         let mut pixels = vec![];
         let mut captions = vec![];
@@ -359,6 +375,7 @@ impl Guide {
         });
         Sheet {
             dpi,
+            skip: *captions.last().unwrap(),
             titles: std::array::from_fn(|i| captions[2 * i]),
             bodies: std::array::from_fn(|i| captions[2 * i + 1]),
             group,
@@ -395,6 +412,15 @@ impl Guide {
             let x = middle + 20. * (i as f32 - 2.);
             pen.dot(at(x, 28.), r * dpi, 1.5 * dpi, color);
         }
+        let center = card.skip_center();
+        let half = at(47., 0.);
+        pen.segment(center - half, center + half, 34. * dpi, MINT);
+        pen.caption(
+            sheet.skip,
+            center.x - sheet.skip.size[0] as f32 / 2.,
+            center.y + 5. * dpi,
+            INK,
+        );
         let opacity = pen.opacity;
         pen.opacity *= ease(lesson.shown, 0., 0.18);
         let title = sheet.titles[index];
@@ -463,5 +489,19 @@ impl crate::render::Renderer {
         self.paint_over(encoder, output, view, drawing);
         let mut pass = crate::render::pass(encoder, output, LoadOp::Load);
         guide.draw(&mut pass, behind..total);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn skip_button_tracks_display_scaling() {
+        for dpi in [1., 1.25, 2.] {
+            let card = Card::new([(640. * dpi) as u32, (470. * dpi) as u32], dpi);
+            assert!(card.skip_hit(Vec2::new(560., 28.) * dpi));
+            assert!(!card.skip_hit(Vec2::new(320., 28.) * dpi));
+            assert!(!card.skip_hit(Vec2::new(560., 84.) * dpi));
+        }
     }
 }

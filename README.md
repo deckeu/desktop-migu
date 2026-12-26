@@ -10,21 +10,18 @@ Shake your cursor from side to side two or three times. When Migu runs over and 
 
 ## Get started
 
-Download the [Mac ZIP for Apple silicon](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-macOS-arm64.zip) or the [Windows x64 ZIP](https://github.com/mercen-lee/desktop-migu/releases/latest/download/Desktop-Migu-Windows-x64.zip). Unzip it and open `Desktop Migu.app` or `Desktop Migu.exe`.
+This is [deckeu’s fork](https://github.com/deckeu/desktop-migu) of [Desktop Migu](https://github.com/mercen-lee/desktop-migu). It adds smooth rendering up to 120 FPS, an adjustable frame rate and a shortcut past the tutorial.
 
-On Linux x64, look for `Desktop-Migu-Linux-x64.tar.gz` on the [latest release page](https://github.com/mercen-lee/desktop-migu/releases/latest). Extract it and run `./migu` from the extracted directory. If the archive is missing, [build from source](#build-from-source). The [Fedora guide](#running-on-fedora) covers dependencies and desktop support.
+- **[Windows x64](https://github.com/deckeu/desktop-migu/releases/latest/download/Desktop-Migu-Windows-x64.zip)** — Unzip the archive and open `Desktop Migu.exe`.
+- **[Linux x64](https://github.com/deckeu/desktop-migu/releases/latest/download/Desktop-Migu-Linux-x64.tar.gz)** — Extract the archive and run `./migu`. Run `./install.sh` from the extracted directory to add it to your application menu.
 
-For a single-file download, choose `Desktop-Migu-x86_64.AppImage` when available. Run `chmod +x Desktop-Migu-x86_64.AppImage`, then `./Desktop-Migu-x86_64.AppImage`. Without FUSE, add `--appimage-extract-and-run`. Keep the file in a permanent location before enabling start on login. The installer, input rules and GNOME extension are in the tar.gz archive.
+On first launch, follow the tutorial or click **Skip tutorial** in the upper right. **Esc** also skips it. To replay it, launch with `--tutorial`.
 
-The tutorial opens on your first launch. Pick Migu up at the end to bring her onto your desktop.
+Open the tray icon and choose **Settings → Frame rate**. Pick 20, 24, 30, 40, 60 or 120 FPS. The change applies to all active pets and persists across launches. The default is 120 FPS. Lower settings reduce rendering work while movement and voice timing stay on the same clock. Actual presentation depends on your display and GPU.
 
 ### Updates
 
-Click the Migu icon in the menu bar or system tray to see your current version. The app checks [GitHub Releases](https://github.com/mercen-lee/desktop-migu/releases/latest) for the latest stable release at launch and every 12 hours after that. If the check fails, it retries in an hour. You can also check again from the menu.
-
-When a new version appears, choose **Update to vX.Y.Z and Restart**. The app downloads the archive only when you click. It checks the file size, SHA-256 digest and publisher’s signature before replacing the app. Your settings carry over. If verification fails, the current app keeps running.
-
-The menu offers **Open Download Page** if the installed app lacks the publisher’s public key, the release lacks a matching archive or signature, or the app cannot write to its installation folder. This also applies if your system lacks OpenSSH’s `ssh-keygen -Y verify` command. On Linux, the updater uses `curl`, `tar`, `sha256sum` and `ssh-keygen`.
+Download updates from [this fork’s releases](https://github.com/deckeu/desktop-migu/releases). These builds use the same settings and install paths as upstream. Quit the running app before replacing it. The translated guides and upstream packaging instructions below describe the original project.
 
 ## Playing with Migu
 

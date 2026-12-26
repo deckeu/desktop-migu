@@ -344,7 +344,8 @@ struct Stage {
     retry_audio: Instant,
     // She last moved with a window or the hand between two drawings.
     slid: Option<Instant>,
-    shown: [Vec2; 4],
+    next_draw: Instant,
+    interpolated: render::Drawing,
     // Fields drop in order. The graphics driver still talks to the overlay's
     // Wayland connection while it shuts down, so that has to go last.
     #[cfg(target_os = "linux")]
@@ -530,6 +531,7 @@ impl Stage {
             view,
             instance,
             adapter,
+            interpolated: render::Drawing::new(&rig),
             rig,
             pet,
             touch: Default::default(),
@@ -543,7 +545,7 @@ impl Stage {
             output: None,
             retry_audio: start,
             slid: None,
-            shown: [Vec2::ZERO; 4],
+            next_draw: start,
             #[cfg(target_os = "linux")]
             layer,
             #[cfg(target_os = "linux")]
@@ -597,6 +599,10 @@ impl Stage {
         if settings.size_percent != old.size_percent && self.tutorial.is_none() {
             self.reframe(1., None);
         }
+        if settings.fps != old.fps {
+            self.next_draw = Instant::now();
+            self.next = self.next.min(self.next_draw);
+        }
         if settings.sound != old.sound {
             self.sync_audio();
         }
@@ -606,8 +612,12 @@ impl Stage {
     }
     // Swap the windows around her. Only the origin of her world changes, so
     // the hand keeps its grip while the tutorial disappears.
-    fn graduate(&mut self) {
+    fn graduate(&mut self, skipped: bool) {
         self.settings.tutorial_done = true;
+        if skipped {
+            self.pet.brain.attentive = false;
+            self.pet.cancel();
+        }
         let Some((home, mut desktop)) = self.waiting.take() else {
             // Without a desktop she stays in the window, and the words fade.
             if let Some(tutorial) = &mut self.tutorial {
@@ -634,6 +644,26 @@ impl Stage {
         let pane = std::mem::replace(&mut self.pane, home);
         self.pane.resize(&self.renderer.d);
         let (view, limits) = stage(&self.pane, Some(&desktop), None, self.settings.zoom());
+        if skipped {
+            // A skip has no pointer grab to hand off. Begin on the floor,
+            // just as on a launch with the tutorial already completed.
+            self.tutorial = None;
+            self.pet = Pet::new(
+                &self.rig,
+                now.duration_since(self.start).as_nanos() as u64,
+                limits,
+            );
+            self.view = view;
+            self.touch = Default::default();
+            desktop.scan(now, false);
+            desktop.update_surfaces(&mut self.pet.brain, &self.view, 1.);
+            desktop.become_pet();
+            self.desktop = Some(desktop);
+            self.hidden = false;
+            self.next = self.last;
+            self.pane.request_redraw();
+            return;
+        }
         let at = at.unwrap_or(view.origin);
         let (by, old) = desktop::hand_over(&self.view, &view, hand, at);
         self.pet.relocate(by);
@@ -688,7 +718,7 @@ impl Stage {
         };
         if tutorial.open() {
             if tutorial.lesson.advance(&mut self.pet, dt) {
-                self.graduate();
+                self.graduate(false);
             }
         } else if tutorial.faded(dt) {
             self.tutorial = None;
@@ -1059,7 +1089,7 @@ impl Stage {
             self.next = now + Duration::from_millis(300);
             return Ok(());
         }
-        let previous = self.pet.frame;
+
         let first = self.next == self.last;
         let elapsed = now.duration_since(self.last).as_secs_f32();
         self.last = now;
@@ -1091,12 +1121,18 @@ impl Stage {
         } else {
             self.pet.until_next()
         };
-        self.next = now + Duration::from_secs_f32(interval);
-        if first
-            || previous != self.pet.frame
-            || self.leaving.is_some()
-            || self.pet.drawing.moved_since(self.shown, self.view.scale)
-        {
+        let draw = first || now >= self.next_draw;
+        if draw {
+            // Advance from the deadline to avoid accumulating wakeup jitter.
+            // After a stall, discard missed frames instead of queuing redraws.
+            let period = self.settings.frame_period();
+            self.next_draw += period;
+            if first || self.next_draw <= now {
+                self.next_draw = now + period;
+            }
+        }
+        self.next = (now + Duration::from_secs_f32(interval)).min(self.next_draw);
+        if draw || self.leaving.is_some() {
             if self.pane.is_layer() {
                 self.draw()?;
             } else {
@@ -1132,28 +1168,24 @@ impl Stage {
             frame.present();
             return Ok(());
         }
+        let drawing = self
+            .pet
+            .presentation(&mut self.interpolated, self.settings.fps);
         if let Some(tutorial) = &mut self.tutorial {
             let (guide, scene) = tutorial.scene(&self.pet);
-            self.renderer.paint_lesson(
-                &mut enc,
-                &target,
-                &self.view,
-                &self.pet.drawing,
-                guide,
-                &scene,
-            );
+            self.renderer
+                .paint_lesson(&mut enc, &target, &self.view, drawing, guide, &scene);
         } else {
             // Keep the scissor inside the surface during asynchronous X11 resizes.
             let view = View {
                 size: self.pane.size(),
                 ..self.view
             };
-            self.renderer
-                .paint(&mut enc, &target, &view, &self.pet.drawing);
+            self.renderer.paint(&mut enc, &target, &view, drawing);
         }
         self.renderer.submit(enc);
         frame.present();
-        self.shown = self.pet.drawing.placement();
+
         // The old window is behind the new one by now. Skip a frame rather
         // than wait if the system has already put it away.
         if let Some(old) = self.leaving.as_mut().filter(|l| !l.hidden)
@@ -1197,6 +1229,35 @@ impl Stage {
             )
         {
             return Ok(());
+        }
+        if let Some(tutorial) = self.tutorial.as_mut().filter(|t| t.open()) {
+            let skip = match &event {
+                WindowEvent::CursorMoved { position, .. } => {
+                    let pos = Vec2::new(position.x as f32, position.y as f32);
+                    tutorial.over_skip = tutorial.card.skip_hit(pos);
+                    false
+                }
+                WindowEvent::CursorLeft { .. } | WindowEvent::Focused(false) => {
+                    tutorial.over_skip = false;
+                    false
+                }
+                WindowEvent::MouseInput {
+                    state: ElementState::Pressed,
+                    button: MouseButton::Left,
+                    ..
+                } => tutorial.over_skip,
+                WindowEvent::Touch(t) if t.phase == winit::event::TouchPhase::Started => tutorial
+                    .card
+                    .skip_hit(Vec2::new(t.location.x as f32, t.location.y as f32)),
+                WindowEvent::KeyboardInput { event, .. } => {
+                    event.state.is_pressed() && event.logical_key == Key::Named(NamedKey::Escape)
+                }
+                _ => false,
+            };
+            if skip {
+                self.graduate(true);
+                return Ok(());
+            }
         }
         // A quick drag can cross a seam and end between two animation ticks.
         // Move the hand into the new view before giving gravity the release.
@@ -1650,6 +1711,12 @@ impl ApplicationHandler<Command> for App {
                     self.settings.save(self.display.as_deref());
                 }
                 return self.check_calendar(Instant::now(), christmas);
+            }
+            Command::SetFps(fps) => {
+                if settings::FRAME_RATES.contains(&fps) && fps != self.settings.fps {
+                    self.settings.fps = fps;
+                    self.save_settings();
+                }
             }
             Command::SetSize(percent) => {
                 if settings::SIZES.contains(&percent) && percent != self.settings.size_percent {

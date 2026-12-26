@@ -13,6 +13,7 @@ pub struct Tutorial {
     pub lesson: Lesson,
     pub guide: Guide,
     pub card: Card,
+    pub over_skip: bool,
     fade: Option<f32>,
 }
 
@@ -22,6 +23,7 @@ impl Tutorial {
             lesson,
             guide,
             card,
+            over_skip: false,
             fade: None,
         }
     }

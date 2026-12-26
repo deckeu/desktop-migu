@@ -4,6 +4,8 @@ use crate::strings::APP_ID;
 use serde_json::{Value, json};
 use std::{fs, path::PathBuf};
 
+pub const FRAME_RATES: [u16; 6] = [20, 24, 30, 40, 60, 120];
+const DEFAULT_FPS: u16 = 120;
 const DEFAULT_SIZE: u16 = 100;
 pub const SIZES: [u16; 4] = [50, DEFAULT_SIZE, 150, 200];
 
@@ -11,6 +13,7 @@ pub const SIZES: [u16; 4] = [50, DEFAULT_SIZE, 150, 200];
 pub struct Settings {
     pub sound: bool,
     pub tutorial_done: bool,
+    pub fps: u16,
     pub size_percent: u16,
     santa_off_year: Option<i32>,
 }
@@ -20,6 +23,7 @@ impl Default for Settings {
         Self {
             sound: true,
             tutorial_done: false,
+            fps: DEFAULT_FPS,
             size_percent: DEFAULT_SIZE,
             santa_off_year: None,
         }
@@ -47,6 +51,10 @@ fn path() -> Option<PathBuf> {
 }
 
 impl Settings {
+    pub fn frame_period(self) -> std::time::Duration {
+        std::time::Duration::from_secs_f64(1. / f64::from(self.fps))
+    }
+
     pub fn zoom(self) -> f32 {
         f32::from(self.size_percent) / 100.
     }
@@ -77,6 +85,11 @@ impl Settings {
             santa_off_year: value["santa_off_year"]
                 .as_i64()
                 .and_then(|year| i32::try_from(year).ok()),
+            fps: value["fps"]
+                .as_u64()
+                .and_then(|n| u16::try_from(n).ok())
+                .filter(|n| FRAME_RATES.contains(n))
+                .unwrap_or(DEFAULT_FPS),
             size_percent: value["size_percent"]
                 .as_u64()
                 .and_then(|size| u16::try_from(size).ok())
@@ -92,6 +105,7 @@ impl Settings {
             json!({
                 "sound": self.sound,
                 "tutorial_done": self.tutorial_done,
+                "fps": self.fps,
                 "size_percent": self.size_percent,
                 "display": display,
                 "santa_off_year": self.santa_off_year,
@@ -130,6 +144,7 @@ mod tests {
         let s = Settings {
             sound: false,
             tutorial_done: true,
+            fps: 30,
             size_percent: 150,
             santa_off_year: Some(2026),
         };
@@ -139,6 +154,24 @@ mod tests {
         );
         for text in ["", "{", "[]", r#"{"sound": 3}"#, r#"{"display": 3}"#] {
             assert_eq!(Settings::parse(text), (Settings::default(), None));
+        }
+    }
+
+    #[test]
+    fn frame_rates_are_safe_and_evenly_paced() {
+        for fps in FRAME_RATES {
+            let prefs = Settings {
+                fps,
+                ..Settings::default()
+            };
+            assert_eq!(Settings::parse(&prefs.text(None)).0, prefs);
+            assert!((prefs.frame_period().as_secs_f64() * f64::from(fps) - 1.).abs() < 1e-6);
+        }
+        for n in [0, 17, 121, 65556] {
+            assert_eq!(
+                Settings::parse(&format!(r#"{{"fps":{n}}}"#)).0.fps,
+                DEFAULT_FPS
+            );
         }
     }
 

@@ -4,8 +4,8 @@ use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{fs, path::Path};
 
-const API: &str = "https://api.github.com/repos/mercen-lee/desktop-migu/releases/latest";
-const DOWNLOAD_ROOT: &str = "https://github.com/mercen-lee/desktop-migu/releases/download";
+const API: &str = "https://api.github.com/repos/deckeu/desktop-migu/releases/latest";
+const DOWNLOAD_ROOT: &str = "https://github.com/deckeu/desktop-migu/releases/download";
 const MAX_METADATA: usize = 256 * 1024;
 const MAX_SIGNATURE: u64 = 4096;
 const MAX_ASSET: u64 = 128 * 1024 * 1024;

@@ -26,6 +26,7 @@ pub struct Pet {
     // follows input between exposures, including a grab and release that
     // both happen before the next drawing.
     pub drawing: Drawing,
+    prior: Drawing,
     live: Drawing,
     // The last hand movement can arrive in the same event as the release.
     pending_drag: Option<Drag>,
@@ -76,6 +77,7 @@ impl Pet {
             effects: Default::default(),
             pointer: Gesture::default(),
             drawing: Drawing::new(r),
+            prior: Drawing::new(r),
             live: Drawing::new(r),
             pending_drag: None,
             published_turn: 0.,
@@ -207,6 +209,7 @@ impl Pet {
         self.brain.relocate(by);
         self.pointer.relocate(by);
         self.drawing.relocate(by);
+        self.prior.relocate(by);
         if let Some(drag) = &mut self.pending_drag {
             drag.pivot += by;
         }
@@ -329,6 +332,7 @@ impl Pet {
         self.simulated = 0;
     }
     fn draw_step(&mut self, r: &Rig, steps: usize) {
+        self.prior.copy_pose(&self.drawing);
         self.brain.tick();
         self.voice.tick(&self.brain);
         self.frame += 1;
@@ -354,7 +358,28 @@ impl Pet {
         self.simulate(r, SUBSTEPS);
         self.publish();
         self.effects.reposition(&self.brain, r, &mut self.drawing);
+        self.prior.copy_pose(&self.drawing);
     }
+    // Keep gestures, collisions and voice envelopes on the original clock.
+    // A held pet must match the current pick surface without a frame of lag.
+    pub fn presentation<'a>(&'a self, buffer: &'a mut Drawing, fps: u16) -> &'a Drawing {
+        let d = &self.drawing;
+        if usize::from(fps) <= crate::timing::FPS
+            || self.frame == 0
+            || self.brain.act.direct()
+            || self.brain.tail_grip.is_some()
+            || self.pointer.is_down()
+            || self.prior.points.len() != d.points.len()
+            || d.rotation != Vec2::X
+            || self.prior.rotation != Vec2::X
+            || self.prior.shift != Vec2::ZERO
+        {
+            return d;
+        }
+        buffer.between(&self.prior, d, (self.bank / DT).clamp(0., 1.));
+        buffer
+    }
+
     fn publish(&mut self) {
         self.drawing.copy_pose(&self.live);
         self.published_turn = self.posed_turn;

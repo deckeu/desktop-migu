@@ -96,6 +96,22 @@ impl Drawing {
             ..*pose
         };
     }
+    // Blend in model space. The current rigid transform stays live so a
+    // window slide never waits for the next animation exposure.
+    pub fn between(&mut self, from: &Self, to: &Self, t: f32) {
+        self.copy_pose(to);
+        self.sprites.clone_from(&to.sprites);
+        for (v, a) in self.points.iter_mut().zip(&from.points) {
+            *v = a.lerp(*v, t);
+        }
+        self.bounds = (
+            from.bounds.0.lerp(to.bounds.0, t),
+            from.bounds.1.lerp(to.bounds.1, t),
+        );
+        self.rotated_bounds = self.bounds;
+        self.revision = Self::next_revision();
+    }
+
     pub fn finish_pose(&mut self, lo: Vec2, hi: Vec2) {
         self.revision = Self::next_revision();
         self.bounds = (lo, hi);
@@ -157,10 +173,12 @@ impl Drawing {
     }
     // A rigid transform moves no point more than the most displaced corner.
     // Compare with the last presentation so small steps still accumulate.
+    #[cfg(test)]
     pub fn placement(&self) -> [Vec2; 4] {
         let (lo, hi) = self.bounds;
         [lo, hi, Vec2::new(lo.x, hi.y), Vec2::new(hi.x, lo.y)].map(|p| self.screen_point(p))
     }
+    #[cfg(test)]
     pub fn moved_since(&self, shown: [Vec2; 4], scale: f32) -> bool {
         self.placement()
             .into_iter()

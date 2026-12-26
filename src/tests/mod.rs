@@ -3672,3 +3672,25 @@ fn a_window_supports_either_end_of_the_sill_through_a_slow_display_crossing() {
         assert!(brain.window_contact().is_none());
     }
 }
+
+#[test]
+fn presentation_smooths_motion_without_advancing_the_simulation() {
+    let mut p = pet();
+    let mut output = render::Drawing::new(rig());
+    let initial = p.drawing.points.clone();
+    p.advance(rig(), DT, DT);
+    let next = p.drawing.points.clone();
+    assert_ne!(initial, next);
+    p.advance(rig(), DT * 0.5, DT * 1.5);
+    let halfway = p.presentation(&mut output, 120);
+    assert!(
+        halfway
+            .points
+            .iter()
+            .zip(initial.iter().zip(&next))
+            .all(|(p, (a, b))| p.distance(a.lerp(*b, 0.5)) < 1e-5)
+    );
+    assert_eq!(p.presentation(&mut output, 20).points, next);
+    assert_eq!(p.drawing.points, next);
+    assert_eq!(p.frame, 1);
+}

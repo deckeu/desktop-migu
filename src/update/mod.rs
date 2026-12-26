@@ -15,7 +15,7 @@ use std::{
 };
 
 pub const VERSION: &str = env!("MIGU_VERSION");
-const RELEASES: &str = "https://github.com/mercen-lee/desktop-migu/releases/latest";
+const RELEASES: &str = "https://github.com/deckeu/desktop-migu/releases/latest";
 const INTERVAL: Duration = Duration::from_secs(12 * 60 * 60);
 const RETRY: Duration = Duration::from_secs(60 * 60);
 pub(crate) const COUNT: &str = "MIGU_UPDATED_COUNT";

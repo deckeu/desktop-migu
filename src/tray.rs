@@ -13,6 +13,7 @@ pub enum Command {
     ToggleSound,
     ToggleSanta,
     SetSize(u16),
+    SetFps(u16),
     ToggleStartup,
     Update,
     /// Lets a background update task refresh the native menu on the UI loop.
@@ -150,6 +151,7 @@ mod native {
         update: MenuItem,
         sound: CheckMenuItem,
         santa: CheckMenuItem,
+        rates: Vec<(u16, CheckMenuItem)>,
         sizes: Vec<(u16, CheckMenuItem)>,
         startup: CheckMenuItem,
     }
@@ -173,7 +175,19 @@ mod native {
                 sizes.push((percent, item));
             }
             let preferences = Submenu::new(text.settings, true);
-            preferences.append_items(&[&size, &sound, &startup])?;
+            let rate = Submenu::new(text.frame_rate, true);
+            let mut rates = Vec::new();
+            for fps in crate::settings::FRAME_RATES {
+                let item =
+                    CheckMenuItem::new(format!("{fps} FPS"), true, settings.fps == fps, None);
+                rate.append(&item)?;
+                rates.push((fps, item));
+            }
+            let rate_ids: Vec<_> = rates
+                .iter()
+                .map(|(fps, item)| (item.id().clone(), *fps))
+                .collect();
+            preferences.append_items(&[&size, &rate, &sound, &startup])?;
             let remove = MenuItem::new(text.remove, true, None);
             let version = MenuItem::new(format!("{PRODUCT} v{}", update::VERSION), false, None);
             let (update_text, update_enabled) = update_item(language, Status::Checking);
@@ -213,6 +227,8 @@ mod native {
                     Command::ToggleStartup
                 } else if let Some((_, percent)) = size_ids.iter().find(|(id, _)| id == &event.id) {
                     Command::SetSize(*percent)
+                } else if let Some((_, fps)) = rate_ids.iter().find(|(id, _)| id == &event.id) {
+                    Command::SetFps(*fps)
                 } else if event.id == website {
                     return open_url(WEBSITE);
                 } else if event.id == quit {
@@ -246,6 +262,7 @@ mod native {
                 update,
                 sound,
                 santa,
+                rates,
                 sizes,
                 startup,
             })
@@ -292,6 +309,9 @@ mod native {
                 self.santa.set_checked(enabled);
             }
             self.startup.set_checked(start_on_login);
+            for (fps, item) in &self.rates {
+                item.set_checked(*fps == settings.fps);
+            }
             for (percent, item) in &self.sizes {
                 item.set_checked(*percent == settings.size_percent);
             }
@@ -359,10 +379,28 @@ mod native {
                     .into()
                 })
                 .collect();
+            let rates = crate::settings::FRAME_RATES
+                .into_iter()
+                .map(|fps| {
+                    CheckmarkItem {
+                        label: format!("{fps} FPS"),
+                        checked: self.settings.fps == fps,
+                        activate: Box::new(move |item: &mut Self| item.send(Command::SetFps(fps))),
+                        ..Default::default()
+                    }
+                    .into()
+                })
+                .collect();
             let mut preferences = vec![
                 SubMenu {
                     label: text.size.into(),
                     submenu: sizes,
+                    ..Default::default()
+                }
+                .into(),
+                SubMenu {
+                    label: text.frame_rate.into(),
+                    submenu: rates,
                     ..Default::default()
                 }
                 .into(),
